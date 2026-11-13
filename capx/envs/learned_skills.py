@@ -48,6 +48,16 @@ Config keys (all top-level in the run's YAML)::
     learned_skills_log_max_chars: 120000  # raw log budget per attempt
     learned_skills_doc_max_chars: 12000   # run-document size cap
 
+Agent editor only (``learned_skills_editor: agent``, see ``editor_agent``)::
+
+    learned_skills_agent_model: deepseek-flash
+    learned_skills_agent_effort: medium
+    learned_skills_agent_max_turns: 80
+    learned_skills_agent_timeout: 2100
+    learned_skills_agent_max_budget_usd: 12
+    learned_skills_agent_frames: 0        # stills sampled from the attempt video; 0 = off
+    learned_skills_agent_frames_width: 1120  # max still width in pixels
+
 The agent arm this is meant for is ``trace_mode=off`` plus
 ``learned_skills: true``: the prompt carries the curated skills and the
 learned list, and no cards or trace window.
@@ -71,10 +81,34 @@ DOC_TEMPLATE = "run_doc_seed_{seed:03d}.md"
 DOC_LATEST = "run_doc.md"
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
-# A learned rule stays one line; a procedure that cannot fit there may carry
-# this much body (shown verbatim under the rule).
-_BODY_MAX_CHARS = 800
-_BODY_MAX_LINES = 12
+# The rule line is the only text delivered to the next agent: evidence and
+# calculations stay in the run document, which the agent never sees.  A rule
+# therefore must not carry a number that only holds in one scene.  A
+# coordinate triple ("(0.600, -0.347, 0.021)") or a signed offset
+# ("-0.065, +0.001, +0.123") changes with every episode's can pose, and the
+# next agent copies it as a constant: v4 memory_match seed 6 re-grasped a can
+# that had turned 120 degrees using the reference can's world-frame offset and
+# pushed it 15 cm off the pad.
+_WORLD_TRIPLE_RE = re.compile(
+    r"[\(\[]\s*[-+]?\d+(?:\.\d+)?\s*,\s*[-+]?\d+(?:\.\d+)?\s*,"
+    r"\s*[-+]?\d+(?:\.\d+)?\s*[\)\]]"
+)
+_SIGNED_TRIPLE_RE = re.compile(
+    r"(?<![\d.])[-+]\d+(?:\.\d+)?\s*,\s*[-+]?\d+(?:\.\d+)?\s*,"
+    r"\s*[-+]?\d+(?:\.\d+)?(?![\d.])"
+)
+# Nor may a rule restate how an earlier program scored its readings.  The
+# next agent implements the formula and reproduces the bug the rule was meant
+# to prevent: v4 seeds 3 and 6 scored all-far-plane probes as if 34.00 mm were
+# a measurement, and the 0.05/0.11 gap came from unloaded-pad coherence.
+_SCORE_FORMULA_RE = re.compile(
+    r"(?i)\bmean\s+over\b"
+    r"|\|\s*(?:ref|cand|reference|candidate)"
+    r"|/\s*scale\b"
+    r"|\bsquared\b"
+    r"|\bcontributes?\b"
+    r"|\b(?:score|distance|total|cost|error)\s*[=:]"
+)
 _PARAM_RE = re.compile(
     r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?)\b"
 )
@@ -98,9 +132,9 @@ class LearnedSkill:
         name: Kebab-case handle, stable across revisions.
         rule: One line stating what a reading means, including the number or
             channel that makes it checkable.
-        body: Optional calculation or measurement sequence the one-line rule
-            cannot carry.  Shown verbatim to the next agent, indented under
-            the rule; it must not contain an abort or recovery procedure.
+        body: Legacy field from overlays written before 2026-11-12.  It is
+            kept so old files still load, but it is never delivered to the
+            next agent: evidence and calculations live in the run document.
         evidence_seeds: Seeds whose attempts support the current wording.
         created_seed: Seed whose editor first added the rule.
         revised_seed: Seed whose editor last rewrote it, if any.
@@ -227,7 +261,7 @@ def write_overlay(config: dict[str, Any], overlay: LearnedOverlay) -> Path:
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(overlay.to_dict(), indent=2, ensure_ascii=False))
     os.replace(tmp, path)
-    text = format_block(overlay)
+    text = format_injected_block(overlay)
     md_path = directory / MD_TEMPLATE.format(seed=int(overlay.seed))
     md_path.write_text(text if text else "(no learned skills yet)\n")
     return path
@@ -297,18 +331,37 @@ def format_block(overlay: LearnedOverlay) -> str:
     """The exact lines appended to the next seed's prompt, or "" when empty.
 
     The shape matches the curated library's compact render -- ``- name: rule``
-    -- so the two read as one list.  Provenance (which seed wrote it, which
-    seeds support it) stays in the JSON and the per-seed markdown file; the
-    prompt carries rules, not history.
+    -- so the two read as one list.  Only the rule line is delivered: evidence
+    and calculations stay in the run document, so the next agent cannot copy a
+    per-episode number or an earlier program's formula out of the prompt as if
+    it were a constant.  Provenance (which seed wrote it, which seeds support
+    it) stays in the JSON and the per-seed markdown file.
     """
     if not overlay.rules:
         return ""
-    lines = []
-    for skill in overlay.rules:
-        lines.append(f"- {skill.name}: {skill.rule}")
-        if skill.body:
-            lines.extend(f"  {line}" for line in skill.body.splitlines())
-    return "\n".join(lines)
+    return "\n".join(f"- {skill.name}: {skill.rule}" for skill in overlay.rules)
+
+
+# One sentence, not a heading: the rules below are observations about
+# readings, and an agent that turns them into preconditions aborts on exactly
+# the scenes the run needs measured.  The v4 memory_match run lost seeds 3 and
+# 5 this way (2026-11-12): the programs raised "Cannot obtain a clean open-pad
+# approach" and "refusing to score an empty or clipped grasp".
+LEARNED_USAGE_NOTE = (
+    "The learned notes below describe what readings mean. They are not "
+    "conditions the attempt must satisfy: do not raise, abort, stop the "
+    "trial, or refuse to score because a reading does not match one. "
+    "A note that does not apply is simply not evidence."
+)
+
+
+def format_injected_block(overlay: LearnedOverlay) -> str:
+    """The usage note followed by the rules; what the next seed actually sees."""
+    rules = format_block(overlay)
+    if not rules:
+        return ""
+    return LEARNED_USAGE_NOTE + "\n" + rules
+
 
 
 # ---------------------------------------------------------------------------
@@ -464,11 +517,11 @@ def build_editor_messages(
 1. RUN DOCUMENT: a compact, structured record of what the whole run has established. It is the only history you will see, and it is never shown to the agent.
 2. LEARNED SKILLS: at most {max_skills} one-line rules distilled from that document and injected into the agent's prompt.
 
-You receive the previous run document and exactly one new attempt: its raw stdout/stderr and the check detail, plus -- when shown -- the program it ran (or, if the program is withheld, a digest of its numeric parameters) and the task prompt the agent was given. There are no cards; trust the measurements, not any summary of them.
+You receive the previous run document and exactly one new attempt: its raw stdout/stderr and the check detail, plus -- when shown -- the program it ran (or, if the program is withheld, a digest of its numeric parameters) and the task prompt the agent was given. There are no cards; trust the measurements, not any summary of them. If STDERR is non-empty, read it before anything else: a raise is the clearest evidence of what the attempt believed it was required to see.
 
 EVIDENCE ORDER. The check detail and the raw streams decide every fact. The program says only what the attempt tried to run: use it to recover the control flow (which branch, which loop, which order), never as proof that a step happened. The task prompt is the goal for this scene, including any seed-specific target: it explains the check detail, but its goal or API text is not a skill. A constant that happened to work in this attempt belongs in the run document, not in a skill; a skill must still hold after the scene changes.
 
-Before you write anything, answer this for yourself: why did this attempt stop? If an earlier seed stopped the same way, which seeds were they, and why has no rule covered it yet? Then check the other direction: was this stop caused by the attempt treating a learned rule as a hard condition it had to satisfy? A rule that was obeyed and still failed is a defective rule, not a missing one.
+Before you write anything, answer this for yourself: why did this attempt stop? If an earlier seed stopped the same way, which seeds were they, and why has no rule covered it yet? If a required reading was never obtained (a close that met nothing, a one-sided read, a pose that missed the can), the rule should say what to measure next: that is a missing measurement, not a misread one. Then check the other direction: was this stop caused by the attempt treating a learned rule as a hard condition it had to satisfy? A rule that was obeyed and still failed is a defective rule, not a missing one.
 
 STEP 1 - UPDATE THE DOCUMENT. Rewrite it; do not append endlessly. Keep it under {doc_max_chars} characters. Use exactly these sections:
 
@@ -484,22 +537,27 @@ STEP 1 - UPDATE THE DOCUMENT. Rewrite it; do not append endlessly. Keep it under
 
 Facts and dead ends must cite the seeds that support them. Keep every fact or dead end that later evidence has not contradicted. Compact older trial-log lines before dropping facts.
 
-STEP 2 - UPDATE THE SKILLS. A skill's `rule` states what a reading means: which channel or condition, what the number implies, and what it does not imply. It is background for the next agent's own decisions, not a condition on whether the attempt may continue. It must be about how to read a measurement, not about what the task is or how to call a function. A skill may carry an optional `body` (at most {_BODY_MAX_CHARS} characters and {_BODY_MAX_LINES} lines) only for a calculation or a measurement sequence -- how to obtain or compute a quantity; the next agent sees it verbatim under the rule.
+STEP 2 - UPDATE THE SKILLS. A skill's `rule` states what a reading means, or what to measure next when that reading is missing: which channel or condition, what the number implies, and what it does not imply. It is background for the next agent's own decisions, not a condition on whether the attempt may continue. It is not the task description and not an API tutorial. A rule may name one measurement step as the next thing to measure (for example, re-sample the grasp pose and close again when a close met nothing); it may not name a condition the attempt must satisfy. The rule line is the only text the next agent sees: do not attach evidence, a worked calculation or a body to it. Put those in the run document.
 
 Rules for a skill:
 - The `rule` is one line, at most 240 characters, no newlines.
 - Aim to include the number or the measurement channel that makes it checkable (depth, shear, coherence, force, relief, anisotropy, contact, texture, hardness, load, ...). A rule that names neither is hard for the next agent to verify.
 - No history and no narrative ("we tried", "in the last attempt"). Write the rule as it should be followed next time.
-- A rule may call a reading invalid or a measurement unavailable; say what that means for the measurement, not what it means for the attempt. Never write a rule or body that tells the agent to abort, raise, stop the trial, require a condition before proceeding, or give up. If a procedure is unavoidable, describe what to measure next (which channel, pose, or reference), not what to do after a failure.
+- Never put a world-frame constant in a rule: no coordinate triple such as (x, y, z), no fixed grasp or release offset in metres, no slot pose. The scene changes every episode; name the channel or the relationship the next attempt can re-measure.
+- Never restate a scoring formula from an earlier program: no "score =", "mean over", "|ref-cand|", "/scale" or "squared". Say what the reading means and let the next attempt decide how to score it.
+- Do not define a "real", "valid" or "clean" grasp, approach or reading ("a real grip loads both pads", "a clean open-pad approach", "must", "requires"). A pad can be clipped or preloaded and the scene still has to be scored: state what the reading means and what it does not mean, and leave the next attempt free to proceed.
+- A rule may call a reading invalid or a measurement unavailable, and say what to measure next. Write that as the next measurement (which channel, pose, or reference), for example "both pads at the far plane at the firm close mean the can was never between them: re-sample that can's grasp pose and close again before scoring it". Never write a rule or body that tells the agent to abort, raise, stop the trial, refuse to score, require a condition before proceeding, or give up.
 
 Rules for changes:
 - Add or revise a skill only when at least {min_evidence} distinct seeds support it, and cite them in evidence_seeds. Every cited seed must already appear in the run document you were given, or be this attempt's seed.
 - Delete a skill when the evidence contradicts it; cite the contradicting seeds. If this attempt stopped because of a rule in the current learned list, that rule is wrong: delete it, or replace it with a more accurate statement about the reading. Do not tighten it into a stricter condition. A rule that two seeds obeyed without changing the outcome should be deleted.
+- If STDERR shows a RuntimeError or another raise whose condition came from a learned rule (for example "requires both open pads >= 33.8 mm" or "refusing to score an empty or clipped grasp"), that rule is defective even when its number is correct: delete it. Do not revise it into a stricter condition.
+- Add at most 2 new skills in one update. A larger batch has not been paid for by enough evidence and crowds out the rule the next attempt needs.
 - Keep at most {max_skills} skills. Revise or delete before adding when the list is full.
 - If the evidence is not enough for any change, return an empty operations list.
 
 Return strict JSON only, in this shape:
-{{"doc": "the complete new run document", "operations": [{{"op": "add", "name": "kebab-name", "rule": "...", "body": "optional measurement steps", "evidence_seeds": [3, 5]}}, {{"op": "revise", "name": "existing-name", "rule": "...", "body": "optional measurement steps", "evidence_seeds": [3, 5, 7]}}, {{"op": "delete", "name": "existing-name", "reason": "...", "evidence_seeds": [7]}}]}}"""
+{{"doc": "the complete new run document", "operations": [{{"op": "add", "name": "kebab-name", "rule": "...", "evidence_seeds": [3, 5]}}, {{"op": "revise", "name": "existing-name", "rule": "...", "evidence_seeds": [3, 5, 7]}}, {{"op": "delete", "name": "existing-name", "reason": "...", "evidence_seeds": [7]}}]}}"""
     # The curated block is already inside the task prompt text; showing it a
     # second time only spends tokens.  When the task prompt is withheld, it is
     # the editor's only view of the curated library and must be printed here.
@@ -585,22 +643,17 @@ def _validate_rule(rule: str) -> str | None:
         return "rule must be one line"
     if not 15 <= len(rule) <= 240:
         return "rule must be 15-240 characters"
-    return None
-
-
-def _validate_body(body: Any) -> str | None:
-    """Return a rejection reason, or None when the body is deliverable."""
-    if body is None:
-        return None
-    if not isinstance(body, str):
-        return "body must be a string"
-    body = body.strip()
-    if not body:
-        return None
-    if len(body) > _BODY_MAX_CHARS:
-        return f"body must be at most {_BODY_MAX_CHARS} characters"
-    if len(body.splitlines()) > _BODY_MAX_LINES:
-        return f"body must be at most {_BODY_MAX_LINES} lines"
+    if _WORLD_TRIPLE_RE.search(rule) or _SIGNED_TRIPLE_RE.search(rule):
+        return (
+            "rule must not carry a world-frame constant (a coordinate triple "
+            "or a signed offset); put the pose in the run document and name "
+            "the channel instead"
+        )
+    if _SCORE_FORMULA_RE.search(rule):
+        return (
+            "rule must not restate a scoring formula; state what the reading "
+            "means and leave the scoring to the next attempt"
+        )
     return None
 
 
@@ -716,18 +769,13 @@ def apply_patch(
             rejected.append({"op": op, "name": name, "reason": rule_error})
             continue
 
-        raw_body = raw.get("body")
-        body_error = _validate_body(raw_body)
-        if body_error:
-            rejected.append({"op": op, "name": name, "reason": body_error})
-            continue
-        body = str(raw_body).strip() if isinstance(raw_body, str) else None
-
+        # The body field is accepted for older editors and dropped: it is no
+        # longer delivered, so storing it would only grow the overlay with
+        # text the next agent never reads.  Evidence belongs in the document.
         if op == "add":
             skill = LearnedSkill(
                 name=name,
                 rule=rule,
-                body=body or "",
                 evidence_seeds=seeds,
                 created_seed=int(seed),
             )
@@ -739,9 +787,7 @@ def apply_patch(
             skill = LearnedSkill(
                 name=name,
                 rule=rule,
-                # A rule-only revise keeps the body it was carrying; an
-                # explicit empty string clears it.
-                body=old.body if body is None else body,
+                body="",
                 evidence_seeds=merged,
                 created_seed=old.created_seed,
                 revised_seed=int(seed),

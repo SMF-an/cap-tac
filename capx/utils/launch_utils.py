@@ -223,6 +223,36 @@ def _load_config(args: LaunchArgs) -> tuple[Any, dict[str, Any], list]:
         "learned_skills_doc_max_chars": int(
             configs_dict.get("learned_skills_doc_max_chars", 12000)
         ),
+        # Editor mode: "call" is one model request; "agent" is a read-only
+        # Claude Code session over a bundle holding this attempt and the
+        # earlier ones.  The agent keys are read only in agent mode.
+        "learned_skills_editor": str(
+            configs_dict.get("learned_skills_editor", "call") or "call"
+        ).lower(),
+        "learned_skills_agent_model": configs_dict.get(
+            "learned_skills_agent_model", None
+        ),
+        "learned_skills_agent_effort": str(
+            configs_dict.get("learned_skills_agent_effort", "medium") or "medium"
+        ),
+        "learned_skills_agent_max_turns": int(
+            configs_dict.get("learned_skills_agent_max_turns", 80) or 80
+        ),
+        "learned_skills_agent_timeout": int(
+            configs_dict.get("learned_skills_agent_timeout", 2100) or 2100
+        ),
+        "learned_skills_agent_max_budget_usd": configs_dict.get(
+            "learned_skills_agent_max_budget_usd", None
+        ),
+        # Stills sampled from the finished attempt's composite video for the
+        # agent editor (attempt/frames/).  0 keeps the video out of the bundle
+        # and out of the prompt.
+        "learned_skills_agent_frames": int(
+            configs_dict.get("learned_skills_agent_frames", 0) or 0
+        ),
+        "learned_skills_agent_frames_width": int(
+            configs_dict.get("learned_skills_agent_frames_width", 1120) or 1120
+        ),
     }
 
     if merged_config["trace_mode"] not in TRACE_MODES:
@@ -237,6 +267,12 @@ def _load_config(args: LaunchArgs) -> tuple[Any, dict[str, Any], list]:
             f"got {merged_config['trace_window']!r}"
         )
     merged_config["trace_window"] = trace_window
+
+    if merged_config["learned_skills_editor"] not in ("call", "agent"):
+        raise ValueError(
+            "learned_skills_editor must be 'call' or 'agent'; "
+            f"got {merged_config['learned_skills_editor']!r}"
+        )
 
     learned_max = int(merged_config["learned_skills_max"] or 6)
     if not 1 <= learned_max <= 12:

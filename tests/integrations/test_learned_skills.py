@@ -5,10 +5,11 @@ and the patch applier is pure.  Covered here:
 
   1. An overlay and a run document round-trip; the next seed finds the latest
      version below it.
-  2. The delivered block is one line per rule plus an optional indented
-     procedure body, in the same shape as the curated library, and is empty
-     before anything has been learned.  It carries no heading and no warning:
-     provenance stays in the JSON, not in the agent's prompt.
+  2. The delivered block is one line per rule, in the same shape as the
+     curated library, and is empty before anything has been learned.  A
+     legacy body field still loads but is never delivered: evidence stays in
+     the run document.  It carries no heading and no warning: provenance
+     stays in the JSON, not in the agent's prompt.
   3. The run document is cut at a line boundary, with a visible marker.
   4. Seed citations are read from both shapes the prompt asks for.
   5. The editor reply must carry a document and an operations list together.
@@ -34,6 +35,7 @@ from capx.envs.learned_skills import (
     build_editor_messages,
     clamp_doc,
     format_block,
+    format_injected_block,
     load_overlay,
     load_run_doc,
     parse_editor_reply,
@@ -126,7 +128,7 @@ def test_block_lists_rules_without_a_heading() -> None:
     assert format_block(LearnedOverlay()) == ""
 
 
-def test_block_includes_an_optional_procedure_body() -> None:
+def test_block_omits_the_legacy_procedure_body() -> None:
     overlay = LearnedOverlay(
         seed=5,
         revision=1,
@@ -143,12 +145,11 @@ def test_block_includes_an_optional_procedure_body() -> None:
         ],
     )
     block = format_block(overlay)
-    assert "- sweep-the-rows: Sweep x from 0.37 to 0.65 in 10 mm steps" in block
-    assert "  1. Move to x=0.37 at y=-0.115" in block
-    assert "  3. Shift x by 10 mm and retry" in block
+    assert block == "- sweep-the-rows: Sweep x from 0.37 to 0.65 in 10 mm steps"
+    assert "Move to x=0.37" not in block
 
 
-def test_add_body_applies_roundtrips_and_rejects_oversize() -> None:
+def test_add_ignores_the_legacy_body_field() -> None:
     base = {
         "op": "add",
         "name": "sweep-the-rows",
@@ -165,25 +166,10 @@ def test_add_body_applies_roundtrips_and_rejects_oversize() -> None:
         min_evidence=2,
     )
     assert net == ["add sweep-the-rows"]
-    assert overlay.rules[0].body.startswith("Move to x=0.37")
-    assert LearnedSkill.from_dict(overlay.rules[0].to_dict()).body == (
-        overlay.rules[0].body
-    )
-
-    too_long = dict(base, name="too-long", body="x" * 801)
-    rejected, net = apply_patch(
-        overlay=LearnedOverlay(),
-        patch={"operations": [too_long]},
-        available_seeds={3, 5},
-        seed=5,
-        max_skills=6,
-        min_evidence=2,
-    )
-    assert net == []
-    assert "at most 800 characters" in rejected.rejected[0]["reason"]
+    assert overlay.rules[0].body == ""
 
 
-def test_revise_without_body_keeps_it_and_empty_body_clears_it() -> None:
+def test_revise_clears_a_legacy_body() -> None:
     overlay = LearnedOverlay(
         seed=5,
         revision=1,
@@ -209,17 +195,86 @@ def test_revise_without_body_keeps_it_and_empty_body_clears_it() -> None:
         max_skills=6,
         min_evidence=2,
     )
-    assert kept.rules[0].body == "Move to x=0.37; descend; retry."
+    assert kept.rules[0].body == ""
 
-    cleared, _ = apply_patch(
-        overlay=kept,
-        patch={"operations": [dict(rule_only, body="")]},
-        available_seeds={3, 5, 7},
+
+def test_rule_gates_refuse_world_constants_and_scoring_formulas() -> None:
+    base = {
+        "op": "add",
+        "name": "stale-pose",
+        "rule": "a pose sampled before the probe can be off by the distance the can moved",
+        "evidence_seeds": [3, 5],
+    }
+    cases = {
+        "world triple": "the grasp pose is the can plus (-0.065, +0.001, +0.123) at the slot",
+        "signed offset": "the release target is the can plus -0.065, +0.001, +0.123 in world axes",
+        "score formula": "score = mean over the per-pad channels where the reference is finite",
+        "distance ratio": "the distance is |ref-cand| / scale summed over the pads",
+    }
+    for label, rule in cases.items():
+        overlay, net = apply_patch(
+            overlay=LearnedOverlay(),
+            patch={"operations": [dict(base, rule=rule)]},
+            available_seeds={3, 5},
+            seed=5,
+            max_skills=6,
+            min_evidence=2,
+        )
+        assert net == [], label
+        assert overlay.rejected, label
+        assert "must not" in overlay.rejected[0]["reason"], label
+
+    # A rule about the same failure without the constant or formula passes.
+    accepted, net = apply_patch(
+        overlay=LearnedOverlay(),
+        patch={
+            "operations": [
+                dict(
+                    base,
+                    rule=(
+                        "a pose sampled before a probe can be stale: the can "
+                        "turns with the offset, so the grasp pose must be "
+                        "re-sampled after any move"
+                    ),
+                )
+            ]
+        },
+        available_seeds={3, 5},
+        seed=5,
+        max_skills=6,
+        min_evidence=2,
+    )
+    assert net == ["add stale-pose"]
+    assert accepted.rejected == []
+
+
+def test_rule_gate_accepts_a_measurement_recovery_step() -> None:
+    """A missing reading may say what to measure next; it is not an abort."""
+    rule = (
+        "both pads at the far plane at the firm close mean the can was never "
+        "between them: re-sample that can's grasp pose and close again before "
+        "scoring it"
+    )
+    overlay, net = apply_patch(
+        overlay=LearnedOverlay(),
+        patch={
+            "operations": [
+                {
+                    "op": "add",
+                    "name": "far-plane-means-missing",
+                    "rule": rule,
+                    "evidence_seeds": [5, 7],
+                }
+            ]
+        },
+        available_seeds={5, 7},
         seed=7,
         max_skills=6,
         min_evidence=2,
     )
-    assert cleared.rules[0].body == ""
+    assert net == ["add far-plane-means-missing"]
+    assert overlay.rejected == []
+    assert overlay.rules[0].rule == rule
 
 
 def test_clamp_doc_cuts_at_a_line_boundary() -> None:
@@ -520,6 +575,6 @@ def test_write_overlay_writes_the_exact_block(tmp_path: Path) -> None:
     path = write_overlay(config, overlay)
     assert path.exists()
     md = (path.parent / "seed_004.md").read_text()
-    assert md == format_block(overlay)
+    assert md == format_injected_block(overlay)
     data = json.loads(path.read_text())
     assert data["rules"][0]["name"] == "depth-ceiling"

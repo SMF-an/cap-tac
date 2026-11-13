@@ -30,7 +30,7 @@ from capx.envs.learned_skills import (
     apply_patch,
     build_editor_messages,
     clamp_doc,
-    format_block,
+    format_injected_block,
     load_overlay,
     load_run_doc,
     parse_editor_reply,
@@ -996,7 +996,7 @@ def _inject_learned_skills(
             f"withheld (placebo)"
         )
         return info
-    block = format_block(overlay)
+    block = format_injected_block(overlay)
     content = obs["full_prompt"][-1]["content"]
     if isinstance(content, str):
         obs["full_prompt"][-1]["content"] = [{"type": "text", "text": content}]
@@ -1029,14 +1029,21 @@ def _write_learned_skills(
     args: LaunchArgs,
     config: dict[str, Any],
 ) -> None:
-    """Ask the editor model to update the run document and the skill list.
+    """Ask the editor to update the run document and the skill list.
 
-    One call, two artefacts: the editor reads the previous run document and
-    this attempt's raw log and returns ``{"doc": ..., "operations": [...]}``;
-    the code writes the document first, then applies the skill patch.  There
-    is no card and no window of older attempts -- history lives in the
-    document.  A failed call costs only this seed's version; the next seed
-    reads the latest earlier document and overlay.
+    Two modes, selected by ``learned_skills_editor``:
+
+    * ``call`` (default): one model call that reads the previous run document
+      and this attempt's raw log and returns
+      ``{"doc": ..., "operations": [...]}``.  History lives only in the
+      document.
+    * ``agent``: a read-only Claude Code session over a bundle of the same
+      document plus the raw files of this attempt and every earlier one.  It
+      returns the same payload through a JSON schema.
+
+    The code writes the document first, then applies the skill patch through
+    the same gates in both modes.  A failed editor costs only this seed's
+    version; the next seed reads the latest earlier document and overlay.
     """
     # The attempt is over; a slow editor must not be turned into a timeout.
     import signal
@@ -1058,60 +1065,123 @@ def _write_learned_skills(
     include_prompt = bool(config.get("learned_skills_include_prompt", True))
     code_max_chars = int(config.get("learned_skills_code_max_chars") or 20000)
     task_prompt = trace_ctx.get("task_prompt") or ""
-    editor_args = ModelQueryArgs(
-        model=config.get("learned_skills_model")
-        or getattr(args, "model", None),
-        server_url=args.server_url,
-        api_key=getattr(args, "api_key", None),
-        temperature=0.0,
-        # Reasoning tokens count against this budget, and the editor writes an
-        # 11-12k-character document in the same call: 8192 was enough at
-        # reasoning_effort="low" (0-59 reasoning tokens) and is not at
-        # "medium", where a truncated reply would drop the whole version.
-        max_tokens=16384,
-        reasoning_effort="medium",
-        debug=getattr(args, "debug", False),
-    )
-    messages = build_editor_messages(
-        task=task or config.get("task_name") or "unknown",
-        overlay=overlay,
-        base_skills=base_skills,
-        run_doc=run_doc,
-        record=record,
-        max_skills=max_skills,
-        min_evidence=min_evidence,
-        doc_max_chars=doc_max_chars,
-        log_max_chars=log_max_chars,
-        task_prompt=task_prompt if include_prompt else "",
-        include_code=include_code,
-        code_max_chars=code_max_chars,
-    )
-    before = token_usage()
-    # Audit sizes, not the text: the prompt is large and the record only needs
-    # to show that the task prompt and program actually reached the editor.
-    trace_ctx["meta"]["editor_prompt_chars"] = sum(
-        len(part.get("text") or "")
-        for message in messages
-        for part in (message.get("content") or [])
-        if isinstance(part, dict)
-    )
+    editor_mode = str(config.get("learned_skills_editor") or "call").lower()
+    editor_usage: dict[str, Any] = {}
+    trace_ctx["meta"]["editor_mode"] = editor_mode
     trace_ctx["meta"]["editor_task_prompt_chars"] = (
         len(task_prompt) if include_prompt else 0
     )
-    try:
-        reply = _query_model(editor_args, messages)
-    except Exception as exc:  # a version is optional evidence, never a trial
-        print(f"[trace] seed {record.seed}: learned-skills editor failed: {exc}")
-        return
-    text = reply.get("content") if isinstance(reply, dict) else reply
-    parsed = parse_editor_reply(str(text or ""))
-    if parsed is None:
-        print(
-            f"[trace] seed {record.seed}: learned-skills editor "
-            "returned no usable document/patch"
+    if editor_mode == "agent":
+        # A tool-using session over a self-contained bundle: it reads the
+        # attempt and any earlier seed it needs, then returns the same
+        # document/patch payload the single call returns.
+        from pathlib import Path
+
+        from capx.envs.editor_agent import run_seed_editor
+
+        try:
+            parsed, agent_meta = run_seed_editor(
+                config=config,
+                run_dir=Path(chain_dir).parent,
+                record=record,
+                overlay=overlay,
+                run_doc=run_doc,
+                task_prompt=task_prompt if include_prompt else "",
+                task=task or config.get("task_name") or "unknown",
+                max_skills=max_skills,
+                min_evidence=min_evidence,
+                doc_max_chars=doc_max_chars,
+            )
+        except Exception as exc:  # a version is optional evidence, never a trial
+            parsed, agent_meta = None, {
+                "ok": False,
+                "error": f"editor crashed: {exc}",
+            }
+        editor_usage = agent_meta
+        trace_ctx["meta"]["editor_agent"] = agent_meta
+        bundle = Path(agent_meta.get("bundle") or "")
+        if agent_meta.get("bundle") and bundle.is_dir():
+            trace_ctx["meta"]["editor_prompt_chars"] = len(
+                (bundle / "system_prompt.txt").read_text()
+            ) + len((bundle / "brief.md").read_text())
+            trace_ctx["meta"]["editor_bundle_bytes"] = sum(
+                item.stat().st_size for item in bundle.rglob("*") if item.is_file()
+            )
+        if parsed is None:
+            print(
+                f"[trace] seed {record.seed}: learned-skills agent editor "
+                f"failed: {agent_meta.get('error', 'no usable reply')}"
+            )
+            record.meta["learned_skills_edit"] = {
+                "version": record.seed,
+                "mode": editor_mode,
+                "applied": [],
+                "error": agent_meta,
+            }
+            write_trace(chain_dir, record)
+            return
+    else:
+        editor_args = ModelQueryArgs(
+            model=config.get("learned_skills_model")
+            or getattr(args, "model", None),
+            server_url=args.server_url,
+            api_key=getattr(args, "api_key", None),
+            temperature=0.0,
+            # Reasoning tokens count against this budget, and the editor writes
+            # an 11-12k-character document in the same call: 8192 was enough
+            # at reasoning_effort="low" (0-59 reasoning tokens) and is not at
+            # "medium", where a truncated reply would drop the whole version.
+            max_tokens=16384,
+            reasoning_effort="medium",
+            debug=getattr(args, "debug", False),
         )
-        return
-    after = token_usage()
+        messages = build_editor_messages(
+            task=task or config.get("task_name") or "unknown",
+            overlay=overlay,
+            base_skills=base_skills,
+            run_doc=run_doc,
+            record=record,
+            max_skills=max_skills,
+            min_evidence=min_evidence,
+            doc_max_chars=doc_max_chars,
+            log_max_chars=log_max_chars,
+            task_prompt=task_prompt if include_prompt else "",
+            include_code=include_code,
+            code_max_chars=code_max_chars,
+        )
+        before = token_usage()
+        # Audit sizes, not the text: the prompt is large and the record only
+        # needs to show that the task prompt and program actually reached the
+        # editor.
+        trace_ctx["meta"]["editor_prompt_chars"] = sum(
+            len(part.get("text") or "")
+            for message in messages
+            for part in (message.get("content") or [])
+            if isinstance(part, dict)
+        )
+        try:
+            reply = _query_model(editor_args, messages)
+        except Exception as exc:  # optional evidence, never a trial
+            print(f"[trace] seed {record.seed}: learned-skills editor failed: {exc}")
+            return
+        text = reply.get("content") if isinstance(reply, dict) else reply
+        parsed = parse_editor_reply(str(text or ""))
+        if parsed is None:
+            print(
+                f"[trace] seed {record.seed}: learned-skills editor "
+                "returned no usable document/patch"
+            )
+            return
+        after = token_usage()
+        editor_usage = {
+            "input_tokens": after["input_tokens"] - before["input_tokens"],
+            "output_tokens": after["output_tokens"] - before["output_tokens"],
+            "reasoning_tokens": (
+                after["reasoning_tokens"] - before["reasoning_tokens"]
+            ),
+            "cached_tokens": after["cached_tokens"] - before["cached_tokens"],
+            "calls": after["calls"] - before["calls"],
+        }
 
     new_doc, clamped = clamp_doc(parsed["doc"], doc_max_chars)
     # Only seeds this editor has actually seen can support a rule: the ones
@@ -1125,15 +1195,7 @@ def _write_learned_skills(
         max_skills=max_skills,
         min_evidence=min_evidence,
     )
-    new_overlay.editor = {
-        "input_tokens": after["input_tokens"] - before["input_tokens"],
-        "output_tokens": after["output_tokens"] - before["output_tokens"],
-        "reasoning_tokens": (
-            after["reasoning_tokens"] - before["reasoning_tokens"]
-        ),
-        "cached_tokens": after["cached_tokens"] - before["cached_tokens"],
-        "calls": after["calls"] - before["calls"],
-    }
+    new_overlay.editor = editor_usage
     new_overlay.doc_chars = len(new_doc)
     new_overlay.doc_clamped = clamped
 
@@ -1147,6 +1209,7 @@ def _write_learned_skills(
     record.meta["learned_skills_edit"] = {
         "version": new_overlay.seed,
         "revision": new_overlay.revision,
+        "mode": editor_mode,
         "applied": applied,
         "rejected": new_overlay.rejected,
         "editor": new_overlay.editor,
