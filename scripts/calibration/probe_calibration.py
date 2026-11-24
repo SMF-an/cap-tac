@@ -16,7 +16,7 @@ external watchdog kills the server, the script waits for the supervisor
 to respawn it, re-resets the task, and continues the current scenario.
 
 Usage:
-    .venv/bin/python scripts/probe_calibration.py
+    .venv/bin/python scripts/calibration/probe_calibration.py
 """
 import argparse
 import csv

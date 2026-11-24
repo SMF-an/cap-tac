@@ -1,0 +1,59 @@
+# UniVTAC: blind_pick_balls, frozen-library arm on seeds 1-10.
+#
+# Identical to univtac_blind_pick_balls_frozen.yaml -- same task, same class,
+# same delivered skill block, trace_mode off, learned_skills off -- and differs
+# only in the seed range and in owning its own port/output directory so it can
+# run beside the 51001-51010 run.
+#
+# Why this seed range: every memory arm (learned / card / trace / window3) and
+# the 2026-11-07 no-memory run already covered seeds 1-10, so this arm makes a
+# per-seed comparison possible with those runs.  The 51001-51010 batch shares no
+# seed with them, and the twelve balls' materials are drawn from cfg.seed, so
+# rates from the two batches are not comparable.
+#
+# server_lifecycle: per_seed is REQUIRED: ``Task.__init__`` draws the twelve
+# balls' materials from cfg.seed and never redraws them, so a second seed needs
+# a second server process.
+#
+# Run:
+#   CAPX_TRACE_MODE=off bash scripts/run_trace_chain.sh blind_pick_balls \
+#       1 10 gpt-6-astra <port> 12000 \
+#       env_configs/univtac/blind_pick_balls/univtac_blind_pick_balls_frozen_seed1to10.yaml
+
+env:
+  _target_: capx.envs.tasks.tactile.univtac_blind_pick_balls.UniVTACBlindPickBallsTraceCodeEnv
+  cfg:
+    _target_: capx.envs.tasks.base.CodeExecEnvConfig
+    low_level: env_configs/univtac/blind_pick_balls/low_level_blind_pick_balls.yaml
+    privileged: false
+    apis:
+      - UniVTACBallApi
+
+api_servers:
+  - _target_: capx.serving.launch_univtac_server.main
+    task: blind_pick_balls
+    port: 8122
+    host: 127.0.0.1
+
+server_lifecycle: per_seed
+
+# The two switches this arm exists to turn off.
+trace_mode: "off"
+learned_skills: false
+
+record_video: true
+# Its own directory: neither the standard run, the trace run, nor the
+# 51001-51010 frozen run may be overwritten.
+output_dir: ./outputs/univtac_blind_pick_balls_frozen_seed1to10
+
+use_visual_feedback: true
+use_img_differencing: true
+visual_differencing_model: gpt-6-astra
+visual_differencing_model_server_url: http://127.0.0.1:8112/chat/completions
+
+exec_alarm_seconds: 7200
+
+# The driver passes --total-trials <seed> --resume-idx <seed>, which overrides
+# these; keep trials >= resume_idx so a hand-launched run still does something.
+trials: 10
+resume_idx: 1

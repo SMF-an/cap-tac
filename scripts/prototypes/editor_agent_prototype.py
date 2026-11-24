@@ -29,12 +29,12 @@ The bundle is kept for audit::
 
 Usage::
 
-    ./.venv/bin/python3 scripts/editor_agent_prototype.py \
+    ./.venv/bin/python3 scripts/prototypes/editor_agent_prototype.py \
         --run-dir outputs/gpt-6-astra/univtac_tactile_memory_match_learned \
         --seed 7
 
     # build the bundle but do not call the model
-    ./.venv/bin/python3 scripts/editor_agent_prototype.py \
+    ./.venv/bin/python3 scripts/prototypes/editor_agent_prototype.py \
         --run-dir ... --seed 7 --dry-run
 """
 

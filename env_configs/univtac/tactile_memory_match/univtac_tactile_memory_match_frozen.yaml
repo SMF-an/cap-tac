@@ -1,0 +1,57 @@
+# UniVTAC: tactile_memory_match, frozen-library arm (no cross-seed memory).
+#
+# Same task, API and delivered skill set as
+# univtac_tactile_memory_match_trace.yaml.  The only difference is what reaches
+# the next seed: the trace arms carry the previous attempt (or its card) into
+# the seed after it, this arm carries nothing, so every seed sees the curated
+# skill block alone and the only thing that changes between seeds is the seed.
+# `learned_skills` is off as well, so no editor rewrites a rule list either.
+#
+# This is the control the trace and learned arms are measured against: it
+# delivers the task's four needed readings (can-texture-difference,
+# follow-is-signal, memory-match-one-grasp, position-mode-for-yield) and no
+# memory of any kind.
+#
+# The server is external (one process for the whole range), as in the trace
+# chain this arm is compared with.  Start it on the same task and port first:
+#   bash scripts/launch_univtac_server.sh tactile_memory_match <port> <gpu> 0
+#
+# Run:
+#   CAPX_TRACE_MODE=off bash scripts/run_trace_chain.sh tactile_memory_match \
+#       51001 51010 gpt-6-astra <port> 12000 \
+#       env_configs/univtac/tactile_memory_match/univtac_tactile_memory_match_frozen.yaml
+
+env:
+  _target_: capx.envs.tasks.tactile.univtac_tactile_memory_match.UniVTACTactileMemoryMatchTraceCodeEnv
+  cfg:
+    _target_: capx.envs.tasks.base.CodeExecEnvConfig
+    low_level: env_configs/univtac/tactile_memory_match/low_level_tactile_memory_match.yaml
+    privileged: false
+    apis:
+      - UniVTACTactileApi
+
+api_servers:
+  - _target_: capx.serving.launch_univtac_server.main
+    task: tactile_memory_match
+    port: 8120
+    host: 127.0.0.1
+
+# The two switches this arm exists to turn off.
+trace_mode: "off"
+learned_skills: false
+
+record_video: true
+# Its own directory: neither the standard run nor the trace run may be
+# overwritten.
+output_dir: ./outputs/univtac_tactile_memory_match_frozen
+
+use_visual_feedback: true
+use_img_differencing: true
+visual_differencing_model: gpt-6-astra
+visual_differencing_model_server_url: http://127.0.0.1:8112/chat/completions
+
+# The driver passes --total-trials <seed> --resume-idx <seed>, which overrides
+# these; keep trials >= resume_idx so a hand-launched run still does something.
+trials: 51010
+resume_idx: 51001
+num_workers: 1  # Isaac Sim is not parallel-safe
