@@ -93,11 +93,9 @@ builtins.print = _print
 # cap-x repo root — this file lives at <repo>/capx/serving/launch_univtac_server.py
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# UniVTAC is cloned as a sibling of cap-x by default; override with UNIVTAC_ROOT.
-UNIVTAC_ROOT = Path(os.environ.get("UNIVTAC_ROOT", str(_REPO_ROOT.parent / "UniVTAC")))
-# ViTaForge is a fork/superset of UniVTAC with the same ``envs/`` +
-# ``task_config/`` layout, so its tasks are served by this same module — they
-# just need a different backing root on sys.path (see TASK_BACKING below).
+# Every served task comes from ViTaForge (a fork/superset of UniVTAC with the
+# same ``envs/`` + ``task_config/`` layout).  ViTaForge is cloned as a sibling
+# of cap-x by default; override with VITAFORGE_ROOT.
 VITAFORGE_ROOT = Path(os.environ.get("VITAFORGE_ROOT", str(_REPO_ROOT.parent / "ViTaForge")))
 
 # One line per tactile reading (marker displacement + depth + ground-truth
@@ -153,10 +151,9 @@ class TaskBacking:
     vitforge_tacex: bool = False
 
 
-DEFAULT_BACKING = TaskBacking(UNIVTAC_ROOT, "contact.yml")
-# Tasks served out of ViTaForge instead of UniVTAC.  The root is a property of
-# the task, not of the invocation, so it lives here rather than in a CLI flag —
-# an unsupported task/root combination is then unrepresentable.
+DEFAULT_BACKING = TaskBacking(VITAFORGE_ROOT, "contact.yml")
+# Every served task is ViTaForge code.  Tasks that need a non-default config or
+# TaskCfg overrides are listed here.
 TASK_BACKING: dict[str, TaskBacking] = {
     "weight_classify": TaskBacking(
         VITAFORGE_ROOT,
@@ -3354,7 +3351,7 @@ def _activate_backing_root(root: Path) -> None:
     """
     import importlib
 
-    roots = {UNIVTAC_ROOT.resolve(), VITAFORGE_ROOT.resolve()}
+    roots = {VITAFORGE_ROOT.resolve(), root.resolve()}
     sys.path[:] = [p for p in sys.path if Path(p).resolve() not in roots]
     sys.path.insert(0, str(root.resolve()))
 
@@ -3710,8 +3707,9 @@ def init_task(task_name: str, device: str, sensor_type: str = "gsmini",
     # that the second test is a property of the profile: a ``task_parameters``
     # block is what marks a force-task config, and ViTaForge's other profiles
     # (gelsight.yml) do not have one.
-    if backing.vitforge_tacex or "task_parameters" in task_config:
-        _prefer_vitforge_tacex(backing.root)
+    # Every served task is ViTaForge code now, so always stage ViTaForge's
+    # TacEx fork ahead of the environment's editable install.
+    _prefer_vitforge_tacex(backing.root)
 
     # blind_pick_balls is not a BaseTask: every step from here down -- the
     # TaskCfg() build, _apply_task_config's field whitelist, mode="collect",

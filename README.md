@@ -112,11 +112,11 @@ uv sync --extra curobo           # cuRobo GPU-accelerated IK & motion planning (
 
 本仓库新增了基于 [UniVTAC](https://github.com/univtac/UniVTAC) 的触觉操控评测（`env_configs/univtac/` 下共 18 个接触密集型任务）、触觉 API、分层触觉反射架构与触觉技能库（`capx/tactile_skills/`）。
 
-**依赖**：需单独克隆 UniVTAC 到本仓库的**同级目录**（`cap-x/../UniVTAC`），或用 `UNIVTAC_ROOT` 环境变量指定位置；评测需在 UniVTAC 的 conda 环境（含 Isaac Sim）中运行。
+**依赖**：任务代码全部来自 ViTaForge（`Apiecehann/OpenTacBench` 的 `tactile-memory-tasks` 分支），需克隆到本仓库的**同级目录**（`cap-x/../ViTaForge`），或用 `VITAFORGE_ROOT` 环境变量指定位置；评测需在 UniVTAC 的 conda 环境（含 Isaac Sim）中运行。
 
 ```bash
 cd <cap-x 的父目录>
-git clone https://github.com/univtac/UniVTAC.git
+git clone --branch tactile-memory-tasks https://github.com/Apiecehann/OpenTacBench.git ViTaForge
 ```
 
 - 完整启动与评测方法：[docs/running_univtac_eval.md](docs/running_univtac_eval.md)

@@ -4,7 +4,7 @@
 # ground-truth /object_pose endpoint.
 #
 # Scene visual facts (updated 2026-09-19):
-#   - OCCLUSION IS OFF.  `occlusion_enabled = False` (UniVTAC/envs/
+#   - OCCLUSION IS OFF.  `occlusion_enabled = False` (ViTaForge/envs/
 #     tactile_memory_match.py:134); the 2026-09-15 upstream sync
 #     (3ef9add, feat/composable-tactile-slots) turned the cover box back
 #     off, reversing the 2026-09-02 default it was added under.  The box

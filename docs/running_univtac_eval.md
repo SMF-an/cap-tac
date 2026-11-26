@@ -18,12 +18,12 @@ UniVTAC Server 是一个自包含的单体服务（仿真 + 感知 + IK + 触觉
 
 ### 0. 前置依赖
 
-1. 将 [UniVTAC](https://github.com/univtac/UniVTAC) 克隆到本仓库的**同级目录**（即 `cap-x/../UniVTAC`）：
+1. 将 ViTaForge（`Apiecehann/OpenTacBench` 的 `tactile-memory-tasks` 分支）克隆到本仓库的**同级目录**（即 `cap-x/../ViTaForge`）：
    ```bash
    cd <cap-x 的父目录>
-   git clone https://github.com/univtac/UniVTAC.git
+   git clone --branch tactile-memory-tasks https://github.com/Apiecehann/OpenTacBench.git ViTaForge
    ```
-2. 若 UniVTAC 不在同级目录，用环境变量 `UNIVTAC_ROOT` 指向其根目录。
+2. 若 ViTaForge 不在同级目录，用环境变量 `VITAFORGE_ROOT` 指向其根目录。
 3. 需在 UniVTAC 的 conda 环境（名 `UniVTAC`，含 Isaac Sim）中运行。
 
 ### 1. UniVTAC Server（必须先启动）

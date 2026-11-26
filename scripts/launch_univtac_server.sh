@@ -10,15 +10,12 @@ SEED="${4:-0}"
 
 cd "$(dirname "$0")/.."
 
-# UniVTAC root: sibling directory by default, override with UNIVTAC_ROOT
-export UNIVTAC_ROOT="${UNIVTAC_ROOT:-${PWD}/../UniVTAC}"
-export PYTHONPATH="${PWD}:${UNIVTAC_ROOT}:${PYTHONPATH:-}"
+export PYTHONPATH="${PWD}:${PYTHONPATH:-}"
 
-# ViTaForge root: sibling directory by default, override with VITAFORGE_ROOT.
-# Deliberately NOT added to PYTHONPATH — the server puts the active task's
-# backing root first on sys.path itself (_activate_backing_root).  Listing it
-# here would place it *after* UNIVTAC_ROOT, inverting the priority and
-# producing a mixed-up envs package.
+# ViTaForge root: the source of every served task, sibling directory by
+# default, override with VITAFORGE_ROOT.  Deliberately NOT added to PYTHONPATH
+# — the server puts VITAFORGE_ROOT first on sys.path itself
+# (_activate_backing_root).
 export VITAFORGE_ROOT="${VITAFORGE_ROOT:-${PWD}/../ViTaForge}"
 
 # Isaac Sim's usdrt scenegraph only supports cuda:0 ("GPUs other than
